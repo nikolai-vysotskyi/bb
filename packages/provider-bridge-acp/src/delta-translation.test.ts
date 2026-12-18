@@ -242,7 +242,10 @@ describe("acp file change kinds", () => {
         },
       );
       expect(changes).toEqual([{ path: "/workspace/fresh.txt", kind }]);
-      expect(checked).toEqual(["/workspace/fresh.txt"]);
+      expect(checked.length).toBeGreaterThan(0);
+      expect(checked.every((path) => path === "/workspace/fresh.txt")).toBe(
+        true,
+      );
     },
   );
 
@@ -4018,18 +4021,7 @@ describe("opencode session updates", () => {
         rawInput: {},
       }),
     );
-    expect(related).toEqual([
-      expect.objectContaining({
-        type: "item/started",
-        item: expect.objectContaining({
-          type: "delegation",
-          childRef: "call_subagent",
-          label: "subagent",
-          background: true,
-          status: "pending",
-        }),
-      }),
-    ]);
+    expect(related).toEqual([]);
 
     expect(
       harness.translate(
@@ -4044,7 +4036,18 @@ describe("opencode session updates", () => {
           },
         }),
       ),
-    ).toEqual([]);
+    ).toEqual([
+      expect.objectContaining({
+        type: "item/started",
+        item: expect.objectContaining({
+          type: "delegation",
+          childRef: "call_subagent",
+          label: "Research websites",
+          background: true,
+          status: "pending",
+        }),
+      }),
+    ]);
 
     expect(
       harness.translate(
@@ -4263,6 +4266,133 @@ describe("opencode session updates", () => {
         }),
       }),
       expect.objectContaining({ type: "turn/completed" }),
+    ]);
+  });
+  it("waits to open an OpenCode pending tool call until its input arrives", () => {
+    const harness = opencodeHarness();
+    expect(
+      harness.translate(
+        updateEvent({
+          sessionUpdate: "tool_call",
+          toolCallId: "call_echo",
+          name: "shell",
+          title: "shell",
+          kind: "execute",
+          status: "pending",
+          rawInput: {},
+        }),
+      ),
+    ).toEqual([]);
+    const started = harness.translate(
+      updateEvent({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call_echo",
+        status: "in_progress",
+        rawInput: { command: "echo hi" },
+      }),
+    );
+    expect(started).toEqual([
+      expect.objectContaining({
+        type: "item/started",
+        item: expect.objectContaining({
+          type: "commandExecution",
+          command: "echo hi",
+          status: "pending",
+        }),
+      }),
+    ]);
+    const startedId =
+      started[0]?.type === "item/started" ? started[0].item.id : "";
+    expect(
+      harness.translate(
+        updateEvent({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_echo",
+          status: "completed",
+          content: [
+            { type: "content", content: { type: "text", text: "hi\n" } },
+          ],
+        }),
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        type: "item/completed",
+        item: expect.objectContaining({
+          id: startedId,
+          command: "echo hi",
+          status: "completed",
+        }),
+      }),
+    ]);
+  });
+
+  it("rechecks an unknown file existence after an OpenCode write creates the file", () => {
+    let exists = false;
+    const translator = createAcpDeltaTranslator({
+      cwd: SESSION_CWD,
+      dialect: resolveAcpDialect({ dialectId: "opencode", command: "node" }),
+      fileCreatedThisTurn: () => (exists ? true : undefined),
+    });
+    const assembler = createDeltaAssembler({
+      providerId: "acp",
+      entropyPrefix: ENTROPY,
+      textDeltaFlushMs: 0,
+    });
+    const translate = (event: ProviderRuntimeEvent) =>
+      assembler.assemble({
+        threadId: THREAD_ID,
+        deltas: translator.translateAcpEvent(event, { threadId: THREAD_ID }),
+      });
+    translate(turnStartedEvent());
+    expect(
+      translate(
+        updateEvent({
+          sessionUpdate: "tool_call",
+          toolCallId: "call_write",
+          name: "write",
+          title: "write",
+          kind: "edit",
+          status: "pending",
+          rawInput: {},
+        }),
+      ),
+    ).toEqual([]);
+    translate(
+      updateEvent({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call_write",
+        status: "in_progress",
+        locations: [{ path: "/workspace/new.txt" }],
+        rawInput: { path: "/workspace/new.txt", content: "hello\n" },
+      }),
+    );
+    exists = true;
+    const completed = completedItems(
+      translate(
+        updateEvent({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_write",
+          status: "completed",
+          locations: [{ path: "/workspace/new.txt" }],
+          rawInput: { path: "/workspace/new.txt", content: "hello\n" },
+          rawOutput: { metadata: { truncated: false } },
+        }),
+      ),
+    );
+    expect(completed).toEqual([
+      expect.objectContaining({
+        type: "fileChange",
+        status: "completed",
+        changes: [
+          expect.objectContaining({
+            path: "/workspace/new.txt",
+            kind: "add",
+          }),
+        ],
+        presentation: expect.objectContaining({
+          label: { pending: "Writing file", completed: "Wrote file" },
+        }),
+      }),
     ]);
   });
 });

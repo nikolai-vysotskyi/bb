@@ -219,6 +219,7 @@ interface AcpOpenToolCall {
   event: AcpToolCallUpdateEvent;
   clientFileWrites?: Extract<AcpToolCallContent, { type: "diff" }>[];
   openedType: DeltaItemShape["type"];
+  opened: boolean;
   permissionTitle?: string;
   delegation?: AcpDelegationReport;
 }
@@ -241,12 +242,12 @@ export function createAcpDeltaTranslator(
       fileExistence.get(key) ?? new Map<string, boolean | undefined>();
     for (const location of event.locations ?? []) {
       const resolved = resolveAcpToolCallPath(location.path, pathOptions);
-      if (seen.has(resolved)) {
+      const existing = seen.get(resolved);
+      if (existing !== undefined) {
         continue;
       }
       const created = fileCreatedThisTurn(resolved);
       if (created === undefined) {
-        seen.set(resolved, undefined);
         continue;
       }
       const added = created && !filesAddedThisTurn.has(resolved);
@@ -1202,10 +1203,17 @@ export function createAcpDeltaTranslator(
           ];
         }
         const classified = classifyCall(context, event);
+        const deferOpen =
+          dialect.deferPendingToolCallOpen === true &&
+          event.status === "pending";
         mergedToolCalls.set(announcedKey, {
           event,
           openedType: classified.item.type,
+          opened: !deferOpen,
         });
+        if (deferOpen) {
+          return flush;
+        }
         return [
           ...flush,
           {
@@ -1260,7 +1268,7 @@ export function createAcpDeltaTranslator(
             };
             heldSubagentCalls.set(key, held);
             const openedDelta: ThreadDelta[] =
-              open === undefined
+              open === undefined || !open.opened
                 ? [
                     {
                       kind: "item.open",
@@ -1293,23 +1301,49 @@ export function createAcpDeltaTranslator(
             }
             return openedDelta;
           }
+          const openedDelta: ThreadDelta[] =
+            open !== undefined && !open.opened
+              ? [
+                  {
+                    kind: "item.open",
+                    key: { providerItemId: merged.toolCallId },
+                    item: classified.item,
+                    presentation: classified.presentation,
+                    noTurnFallback: noTurnFallbackFor(rawEvent),
+                  },
+                ]
+              : [];
           mergedToolCalls.delete(key);
-          return toolCallClose({
-            context,
-            event: merged,
-            status: mapAcpToolCallStatus(merged.status),
-            permissionTitle: open?.permissionTitle,
-            delegation: open?.delegation,
-            openedType: open?.openedType,
-            noTurnFallback: noTurnFallbackFor(rawEvent),
-          });
+          return [
+            ...openedDelta,
+            ...toolCallClose({
+              context,
+              event: merged,
+              status: mapAcpToolCallStatus(merged.status),
+              permissionTitle: open?.permissionTitle,
+              delegation: open?.delegation,
+              openedType: open?.opened ? open.openedType : undefined,
+              noTurnFallback: noTurnFallbackFor(rawEvent),
+            }),
+          ];
         }
         const classified = classifyCall(context, merged);
         const mergedType = classified.item.type;
+        const deferredOpen = open !== undefined && !open.opened;
         const previous =
-          open === undefined ? undefined : classifyCall(context, open.event);
+          open === undefined || deferredOpen
+            ? undefined
+            : classifyCall(context, open.event);
         const refreshed: ThreadDelta[] = [];
-        if (
+        if (deferredOpen) {
+          refreshed.push({
+            kind: "item.open",
+            key: { providerItemId: event.toolCallId },
+            item: classified.item,
+            presentation: classified.presentation,
+            noTurnFallback: noTurnFallbackFor(rawEvent),
+          });
+        } else if (
           previous !== undefined &&
           toolItemRefreshNeeded(previous, classified)
         ) {
@@ -1326,6 +1360,7 @@ export function createAcpDeltaTranslator(
         mergedToolCalls.set(key, {
           event: merged,
           openedType,
+          opened: true,
           ...(open?.permissionTitle === undefined
             ? {}
             : { permissionTitle: open.permissionTitle }),

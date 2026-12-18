@@ -82,6 +82,7 @@ export interface AcpDialect {
     capabilities: AcpAgentCapabilities,
   ): Record<string, unknown> | undefined;
   readonly deferBridgeTools?: boolean;
+  readonly deferPendingToolCallOpen?: boolean;
   steering?(capabilities: AcpAgentCapabilities): AcpSessionSteering | undefined;
 }
 
@@ -752,6 +753,7 @@ function opencodeClassifyToolCall(
 export const OPENCODE_ACP_DIALECT: AcpDialect = {
   id: "opencode",
   classifyToolCall: opencodeClassifyToolCall,
+  deferPendingToolCallOpen: true,
   normalizeCommandEvent: normalizeOpenCodeCommandEvent,
   presentModel: presentProviderPrefixedModel,
   modelCatalogUpdateTimeoutMs: 10_000,
